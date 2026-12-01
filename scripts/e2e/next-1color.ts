@@ -4,7 +4,7 @@
 // An instance born from an image on skein next's Node host (its test harness, src/host/testhost.ts) installing the
 // chain app (skein-chain `next`) and this app (skein-1color `next`) at birth, by directory, with root's rows /submit
 // (checks chain.beef, 1color.overlay.admits) and /lookup (read) — what the host's bare /submit and /lookup reach by
-// topic (router.ts overlayTarget: the instance's handle is the token id). Regtest, the headers made here; no
+// topic (the instance started with tm_color_<id> and ls_color_<id> as its host-held topics). Regtest, the headers made here; no
 // libp2p node, no ARC, no Teranode (nothing outside this process is dialled).
 //
 //   1. the rows installed at birth: this app's /1color/submit and /1color/sync carry the overlay engine's own
@@ -29,6 +29,10 @@
 //   SKEIN_DIR=<skein next worktree, default ../wt-skein-next-ox>  SKEIN_CHAIN_DIR=<default ../wt-skein-chain-next>
 //   SKEIN_OVERLAY_DIR=<default ../wt-skein-overlay-next>  SKEIN_AMM_DIR=<default ../skein-amm> | AMM_VECTORS=<file>
 //   node --experimental-strip-types --no-warnings --test scripts/e2e/next-1color.ts
+// On the Go host (skein host-go/itest, plan-apptests-go.md): the same file through the adapter —
+//   SKEIN_GO_HOST_BIN=<skein>/host-go/bin/skein-host-linux-amd64 SKEIN_TEST_HOSTS=go|go-pebble \
+//   node --experimental-strip-types --no-warnings --import $SKEIN_DIR/host-go/itest/use-go-host.ts --test scripts/e2e/next-1color.ts
+//   (go-pebble stops at the first read of the instance's store file, by name: the TS reader reads SQLite only.)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -132,6 +136,11 @@ test("M0: a 1Color instance on skein next — registered by root, its deploy del
   const img = await imageTree(join(h.home, "img"), { apps: [CHAIN_DIR, APP], appRoutes: rootRows });
   await h.instance(ID, img);
   await h.router.start();
+  // The names the bare host's /submit (X-Topics) and /lookup (service) route by, held by the host for this instance
+  // (startInstance, as Open Exchange does after a deploy; skein-amm next-token.ts:219). The Node router would also map
+  // tm_color_<id> / ls_color_<id> to the instance <id> by its own rule; the Go host leaves that rule to an application
+  // host (Open Exchange's binary), so the plain host routes them by these held topics.
+  await h.router.startInstance(ID, { topics: [TOPIC, LOOKUP] });
   await h.router.takeHeaders(headers, 0);
   await h.router.settled();
   const k = (await h.router.hydrate(ID)).kernel;
