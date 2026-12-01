@@ -1172,12 +1172,12 @@ pub fn tokenPathOf(rest: []const u8) ?TokenPath {
     return null;
 }
 
-/// The part of the request's route past its prefix row's address (as served, `/<app>/`); null when
-/// the route is not under it.
+/// The part of the request's route past its prefix row's path (skein next: the read's arg `path` is
+/// the route, `row` the row it matched, `/<app>/`); null when the route is not under it.
 fn restOf(req: Value) ?[]const u8 {
-    const route = req.getText("route") orelse req.getText("path") orelse return null;
-    const m = req.get("match") orelse return null;
-    const p = m.getText("address") orelse return null;
+    const route = req.getText("path") orelse return null;
+    const row = req.get("row") orelse return null;
+    const p = row.getText("path") orelse return null;
     if (!std.mem.startsWith(u8, route, p)) return null;
     return route[p.len..];
 }
@@ -1292,13 +1292,13 @@ fn holdersJson(a: Allocator, svc: *Service, tk: []const u8, network: c.chain.Net
     return jsonOf(a, .{ .count = h.count, .rows = h.rows, .supply = n.supply, .authorities = n.authorities, .burned = n.burned, .burns = n.burns });
 }
 
-/// The app a read's call names: the read route's `app` (the install's; a read route names no program,
-/// shruggr/skein#143), else its program record's, else "1color".
-fn appOfRead(a: Allocator, s: c.store.Store, req: Value) ![]const u8 {
-    const m = req.get("match") orelse return "1color";
-    if (m.getText("app")) |x| return x;
-    const p = m.getCid("program") orelse return "1color";
-    return (try s.getValue(a, p)).getText("app") orelse "1color";
+/// The app a read's call names (skein next): the app its row's handler names (`<app>.<role>.<fn>`, the
+/// text before the first dot; the overlay engine's `rowApp` reads it so), else "1color".
+pub fn appOfRead(req: Value) []const u8 {
+    const row = req.get("row") orelse return "1color";
+    const h = row.getText("handler") orelse return "1color";
+    const dot = std.mem.indexOfScalar(u8, h, '.') orelse return "1color";
+    return if (dot == 0) "1color" else h[0..dot];
 }
 
 const sk = @import("overlay_sk");
@@ -1328,25 +1328,14 @@ fn run(a: Allocator) anyerror!void {
     };
     const req = try sk.callArg(a, in);
     const s = sk.store();
-    const app = try appOfRead(a, s, req);
+    const app = appOfRead(req);
     var svc = try Service.loadIndex(a, s, service_name, index_name, spec.maps, try sk.head(a, try lookup.headName(a, app, index_name)));
     svc.kernel = ReadKernel.kernel;
     svc.app = app;
     const overlay = try sk.head(a, try std.fmt.allocPrint(a, "{s}/state", .{app}));
     const out = try route(a, &svc, try sk.head(a, lookup.chain_head), overlay, req);
-    // A read route's filter (shruggr/skein#143): the http answer as the filter's `{answer: …}`.
-    try sk.answer(a, if (isFilter(in)) try asFilterAnswer(a, out) else out);
-}
-
-/// Whether this call is a filter's: the input's `filter: true` (skein docs/APPS.md §2 "Filters").
-pub fn isFilter(in: Value) bool {
-    const f = in.get("filter") orelse return false;
-    return f == .boolean and f.boolean;
-}
-
-/// An http answer `{status, type, body, headers?}` as a filter's `{answer: …}`.
-pub fn asFilterAnswer(a: Allocator, http: Value) !Value {
-    return .{ .map = try a.dupe(c.cbor.Entry, &.{.{ .key = "answer", .value = http }}) };
+    // skein next: a read row's handler answers {status, type, body, headers?} itself (no filters).
+    try sk.answer(a, out);
 }
 
 /// A call: fn "tokens" (the token list, a read), fn "token" (a token's detail, icon or deploy, a

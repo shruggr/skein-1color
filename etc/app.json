@@ -19,84 +19,119 @@
   "requires": [
     "chain/1"
   ],
-  "filters": {
-    "listTopicManagers": "overlay.listTopicManagers",
-    "listLookupServiceProviders": "overlay.listLookupServiceProviders",
-    "topicDocumentation": "overlay.topicDocumentation",
-    "lookupDocumentation": "overlay.lookupDocumentation",
-    "tokens": "color-lookup.tokens",
-    "token": "color-lookup.token",
-    "sync": "overlay.sync"
-  },
-  "roles": {
-    "root": [
-      "register",
-      "registerLookup",
-      "deregisterLookup"
-    ]
-  },
+  "roles": {},
   "routes": [
     {
-      "address": "register",
-      "handler": "overlay.register"
-    },
-    {
-      "address": "submit",
-      "filters": [
-        "kernel.beef"
+      "kind": "request",
+      "path": "/1color/submit",
+      "role": "anyone",
+      "checks": [
+        "chain.beef",
+        "1color.overlay.admits"
       ],
-      "handler": "overlay.submit"
+      "handler": "1color.overlay.submit"
     },
     {
-      "transport": "http",
-      "address": "/listTopicManagers",
-      "filters": [
-        "listTopicManagers"
-      ]
+      "kind": "request",
+      "path": "/1color/sync",
+      "role": "anyone",
+      "checks": [
+        "chain.beef"
+      ],
+      "recheck": "1color.overlay.unjudged",
+      "handler": "1color.overlay.syncIntake"
     },
     {
-      "transport": "http",
-      "address": "/listLookupServiceProviders",
-      "filters": [
-        "listLookupServiceProviders"
-      ]
+      "kind": "request",
+      "path": "/1color/register",
+      "role": "root",
+      "handler": "1color.overlay.register"
     },
     {
-      "transport": "http",
-      "address": "/getDocumentationForTopicManager",
-      "filters": [
-        "topicDocumentation"
-      ]
+      "kind": "request",
+      "path": "/1color/deregister",
+      "role": "root",
+      "handler": "1color.overlay.deregister"
     },
     {
-      "transport": "http",
-      "address": "/getDocumentationForLookupServiceProvider",
-      "filters": [
-        "lookupDocumentation"
-      ]
+      "kind": "request",
+      "path": "/1color/registerLookup",
+      "role": "root",
+      "handler": "1color.overlay.registerLookup"
     },
     {
-      "transport": "http",
-      "address": "/tokens",
-      "filters": [
-        "tokens"
-      ]
+      "kind": "request",
+      "path": "/1color/deregisterLookup",
+      "role": "root",
+      "handler": "1color.overlay.deregisterLookup"
     },
     {
-      "transport": "http",
-      "address": "/",
+      "kind": "read",
+      "path": "/1color/lookup",
+      "role": "anyone",
+      "handler": "1color.overlay.lookup"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/listTopicManagers",
+      "role": "anyone",
+      "handler": "1color.overlay.listTopicManagers"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/listLookupServiceProviders",
+      "role": "anyone",
+      "handler": "1color.overlay.listLookupServiceProviders"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/getDocumentationForTopicManager",
+      "role": "anyone",
+      "handler": "1color.overlay.topicDocumentation"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/getDocumentationForLookupServiceProvider",
+      "role": "anyone",
+      "handler": "1color.overlay.lookupDocumentation"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/holds",
+      "role": "anyone",
+      "handler": "1color.overlay.holds"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/anchors",
+      "role": "anyone",
+      "handler": "1color.overlay.anchors"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/admitted",
+      "role": "anyone",
+      "handler": "1color.overlay.admitted"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/syncFrame",
+      "role": "anyone",
+      "handler": "1color.overlay.sync"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/tokens",
+      "role": "anyone",
+      "handler": "1color.color-lookup.tokens"
+    },
+    {
+      "kind": "read",
+      "path": "/1color/",
       "prefix": true,
-      "filters": [
-        "token"
-      ]
-    },
-    {
-      "transport": "libp2p",
-      "address": "/skein/overlay/sync/1.0.0",
-      "filters": [
-        "sync"
-      ]
+      "role": "anyone",
+      "handler": "1color.color-lookup.token"
     }
   ],
-  "description": "1Color tokens (BRC-162; BRC-207; docs/1COLOR.md): one overlay topic per token, tm_color_<assetId> (the asset id <txid>_<vout>, <txid>_0 at output 0), judged by the token rules alone (color-topic), and its lookup ls_color_<assetId> (color-lookup: BRC-207's color-spendability and color-admission), both registered at runtime; the discovery topic tm_color (BRC-207 deployment discovery: every token's deploy output), the lookup service ls_color (color-lookup over whatever topics feed it: over tm_color BRC-207's color-admission / color-spendability with topic tm_color: of the queried outpoints, a token's deploy tm_color admitted (the token id <txid>_<vout> IS the deploy's outpoint, <txid>.<vout>), admission spent or not; 0.12.0: ls_color_deploys is gone, no alias); 0.18.0: color-lookup is a recognizer \u2014 it reads the overlay's facts <app>/topic/output/<txid>.<vout> (admission: the latest not reverted, the token read from the stored transaction) and the chain state (spendability), emits <app>/color/burn/<txid>/<tokenId> {tokenId, amount, at} and, for a discovery deploy with a symbol, <app>/color/symbol/<hex(lower sym)>/<txid>.<vout> {tokenId}, each {reverted: true} on a rejection, and stores only summaries (balances, byBalance, holders, counters) under one head, <app>/ls_color, for every name; the queries {tokenId}, {authoritiesTokenId}, {txid, outputIndex} are gone; on the overlay engine (shruggr/skein-overlay 0.27.0, required: chain/1); the lookup raises and reads its facts itself through the kernel (skein-overlay 0.27.0) and needs a kernel whose step reads its own events (skein 0.8.0). The overlay sync protocol, libp2p /skein/overlay/sync/1.0.0 (shruggr/skein#150), is answered through the front door by the engine's filter sync (overlay.sync) on that row (skein-overlay 0.15.0, shruggr/skein#154): a read, nothing logged. The receive row is gone (skein-overlay 0.25.1: the host submits a fetched BEEF as the normal submit message). The token list is a read route, /<app>/tokens (0.14.0, was /<app>/color/tokens; its filter tokens, color-lookup fn tokens: anyone, nothing logged; shruggr/skein#143): {limit?, skip?} \u2192 [{tokenId, topic, sym, dec, iconUrl?, txid, vout}], every deploy tm_color admitted, newest first; or (0.16.0) ?q=<text> (the tokens whose sym starts with it, ASCII case-insensitively, or whose tokenId starts with it; the same rows and order) and ?after=<txid>_<vout> (the rows strictly after that token; 400 unknown or beside skip); or ?ids=<txid>_<vout>,\u2026 \u2192 one row per id in the query's order, {tokenId, listed: false} for one not listed; iconUrl relative to the list, <tokenId>/icon, for a binary deploy's embedded image, a BRC-161 JSON deploy's icon string only when it is an http(s) URL; Cache-Control public, max-age=5. A token's reads are the prefix row /<app>/ (its filter token, color-lookup fn token; exact routes first): /<app>/<txid>_<vout> its detail {tokenId, topic, sym, dec, txid, vout, iconUrl?}, /<app>/<txid>_<vout>/icon the embedded icon's bytes in its media type, /<app>/<txid>_<vout>/deploy the deploy's Atomic BEEF (application/octet-stream), the two byte reads Cache-Control public, max-age=31536000, immutable when the deploy is proven in chain/state, else public, max-age=5; /<app>/<txid>_<vout>/holders (0.15.0) the token's holders from the balance table color-lookup keeps per token over its P2PKH value outputs, {count, rows: [{address, balance}]} largest first, ?limit=1..100&skip=, Cache-Control public, max-age=5; the list and detail rows carry amount (the deploy's supply) and height (the deploy's block height from the overlay's placed, null unmined); anything else under it 404. The manifest declares no topics: root registers each token with the engine, two messages in the app's box register (<app>/register once installed; the handler overlay.register, gated by roles: {root: [register, registerLookup, deregisterLookup]}): {fn: \"register\", args: {topic: \"tm_color_<assetId>\", program: \"color-topic\", seed?}} then {fn: \"registerLookup\", args: {service: \"ls_color_<assetId>\", program: \"color-lookup\", topics: [\"tm_color_<assetId>\"]}}, and drops it with {fn: \"deregisterLookup\", args: {service}} then {fn: \"deregister\", args: {topic}}; tm_color by register alone. Every skein is a market and a validator, always (skein-overlay 0.12.0): a registered topic has liveness and a beacon on <topic>-live (its body the topic's beat: its view digest, and its tip anchor and tail digest, skein-overlay 0.14.0), a registered lookup liveness and a beacon on <service>-live. The registered sets are the heads <app>/topics and <app>/lookups. ls_color listens to every topic the overlay serves. Reindex and lookupVersion are gone (skein-overlay 0.25.1)."
+  "description": "1Color tokens (BRC-162; BRC-207; docs/1COLOR.md): one overlay topic per token, tm_color_<assetId> (the asset id <txid>_<vout>, <txid>_0 at output 0), judged by the token rules alone (color-topic), and its lookup ls_color_<assetId> (color-lookup: BRC-207's color-spendability and color-admission), both registered at runtime; the discovery topic tm_color (BRC-207 deployment discovery: every token's deploy output), the lookup service ls_color (color-lookup over whatever topics feed it: over tm_color BRC-207's color-admission / color-spendability with topic tm_color: of the queried outpoints, a token's deploy tm_color admitted (the token id <txid>_<vout> IS the deploy's outpoint, <txid>.<vout>), admission spent or not; 0.12.0: ls_color_deploys is gone, no alias); 0.18.0: color-lookup is a recognizer — it reads the overlay's facts <app>/topic/output/<txid>.<vout> (admission: the latest not reverted, the token read from the stored transaction) and the chain state (spendability), emits <app>/color/burn/<txid>/<tokenId> {tokenId, amount, at} and, for a discovery deploy with a symbol, <app>/color/symbol/<hex(lower sym)>/<txid>.<vout> {tokenId}, each {reverted: true} on a rejection, and stores only summaries (balances, byBalance, holders, counters) under one head, <app>/ls_color, for every name; the queries {tokenId}, {authoritiesTokenId}, {txid, outputIndex} are gone; the lookup raises and reads its facts itself through the kernel. On the overlay engine (shruggr/skein-overlay, its program overlay under this app's name; required: chain/1). skein next (SPEC 7): every BEEF enters through the chain app; the rows are this app's, each function 1color.<program>.<fn>. Two request rows take a BEEF, the body just the BEEF, every served topic judging it: /1color/submit (public BRC-22, role anyone: checks chain.beef then 1color.overlay.admits — a served topic admits the subject now, else refused 422 ERR_NOT_ADMITTED, nothing written; the chain stage's recheck refuses a double spend at the write, 409 ERR_SPENT; answered BRC-22's STEAK) and /1color/sync (the host's delivery of what it fetched or was handed, role anyone, not offered over HTTP by the host: checks chain.beef; recheck 1color.overlay.unjudged at COMMIT — a delivery the overlay judged already by its own record, with nothing unjudged in its BEEF and no new proof, refused 409 ERR_JUDGED, nothing written; a transaction a topic cannot rule on yet (MissingParents) is recorded undecided and judged again when its parent is admitted; answered {txid, verdict}). Commands are request rows with role root (a signed request from a holder of root): /1color/register {topic, program} (no BEEF, no seed: a registrant seeds a topic by delivering its deploy's BEEF afterward, as any delivery), /1color/deregister {topic}, /1color/registerLookup {service, program, topics?}, /1color/deregisterLookup {service}. Read rows (role anyone, nothing written or logged): /1color/lookup (BRC-24: POST JSON {service, query}), /1color/listTopicManagers, /1color/listLookupServiceProviders, /1color/getDocumentationForTopicManager, /1color/getDocumentationForLookupServiceProvider, and the sync protocol's reads /1color/holds, /1color/anchors, /1color/admitted, /1color/syncFrame (one frame in, one out; the host carries it between peers on /skein/request/1.0.0). The token list is the read row /1color/tokens (1color.color-lookup.tokens): {limit?, skip?} → [{tokenId, topic, sym, dec, iconUrl?, txid, vout}], every deploy tm_color admitted, newest first; or (0.16.0) ?q=<text> (the tokens whose sym starts with it, ASCII case-insensitively, or whose tokenId starts with it; the same rows and order) and ?after=<txid>_<vout> (the rows strictly after that token; 400 unknown or beside skip); or ?ids=<txid>_<vout>,… → one row per id in the query's order, {tokenId, listed: false} for one not listed; iconUrl relative to the list, <tokenId>/icon, for a binary deploy's embedded image, a BRC-161 JSON deploy's icon string only when it is an http(s) URL; Cache-Control public, max-age=5. A token's reads are the prefix read row /1color/ (1color.color-lookup.token; exact rows first): /<app>/<txid>_<vout> its detail {tokenId, topic, sym, dec, txid, vout, iconUrl?}, /<app>/<txid>_<vout>/icon the embedded icon's bytes in its media type, /<app>/<txid>_<vout>/deploy the deploy's Atomic BEEF (application/octet-stream), the two byte reads Cache-Control public, max-age=31536000, immutable when the deploy is proven in chain/state, else public, max-age=5; /<app>/<txid>_<vout>/holders (0.15.0) the token's holders from the balance table color-lookup keeps per token over its P2PKH value outputs, {count, rows: [{address, balance}]} largest first, ?limit=1..100&skip=, Cache-Control public, max-age=5; the list and detail rows carry amount (the deploy's supply) and height (the deploy's block height from the overlay's placed, null unmined); anything else under it 404. The manifest declares no topics: root registers each token with the engine, two requests: /1color/register {topic: \"tm_color_<assetId>\", program: \"color-topic\"} then /1color/registerLookup {service: \"ls_color_<assetId>\", program: \"color-lookup\", topics: [\"tm_color_<assetId>\"]}, then delivers the token's deploy BEEF (to /1color/sync, or the public /1color/submit) so its topic admits it; and drops it with /1color/deregisterLookup {service} then /1color/deregister {topic}; tm_color by register alone. Every skein is a market and a validator, always (skein-overlay 0.12.0): a registered topic has liveness and a beacon on <topic>-live (its body the topic's beat: its view digest, and its tip anchor and tail digest, skein-overlay 0.14.0), a registered lookup liveness and a beacon on <service>-live. The registered sets are the heads <app>/topics and <app>/lookups. ls_color listens to every topic the overlay serves. Reindex and lookupVersion are gone (skein-overlay 0.25.1)."
 }

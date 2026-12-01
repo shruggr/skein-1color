@@ -1598,24 +1598,32 @@ test "tokens: every deploy tm_color admitted, its id `<txid>_<vout>`, topic, sym
     const bad: Value = .{ .map = &.{.{ .key = "body", .value = .{ .bytes = "{\"limit\":0}" } }} };
     try testing.expectEqual(@as(u64, 400), (try ls.tokensRoute(a, try l.svc(), null, null, bad)).getUint("status").?);
 
-    // Called as a read route's filter (shruggr/skein#143, the input's `filter: true`): {answer: <the http answer>}.
-    try testing.expect(ls.isFilter(.{ .map = &.{.{ .key = "filter", .value = .{ .boolean = true } }} }));
-    try testing.expect(!ls.isFilter(.{ .map = &.{.{ .key = "fn", .value = text("tokens") }} }));
-    const fa = try ls.asFilterAnswer(a, r);
-    try testing.expectEqual(@as(usize, 1), fa.map.len);
-    try testing.expectEqual(@as(u64, 200), fa.get("answer").?.getUint("status").?);
+    // skein next: a read row's handler answers {status, type, body, headers?} itself (no filters); the
+    // app is the one its row's handler names.
+    try testing.expectEqualStrings("amm", ls.appOfRead(tokenRowReq(a, "/amm/", "amm.color-lookup.token", "")));
+    try testing.expectEqualStrings("1color", ls.appOfRead(tokenReq(a, "")));
+    try testing.expectEqualStrings("1color", ls.appOfRead(req));
 }
 
-/// A token read's request as the front door hands it to the prefix row's filter (match: the row as served).
-fn tokenReq(a: std.mem.Allocator, rest: []const u8) Value {
+/// A read's arg as the kernel hands it to a read row's handler (skein next: {caller?, method, path
+/// (the route), query, headers, body, row}), the row `row_path` (a prefix row) naming `handler`.
+fn tokenRowReq(a: std.mem.Allocator, row_path: []const u8, handler: []const u8, rest: []const u8) Value {
     return .{ .map = a.dupe(w.cbor.Entry, &.{
         .{ .key = "method", .value = text("GET") },
-        .{ .key = "route", .value = text(std.fmt.allocPrint(a, "/1color/{s}", .{rest}) catch @panic("OOM")) },
-        .{ .key = "match", .value = .{ .map = a.dupe(w.cbor.Entry, &.{
-            .{ .key = "address", .value = text("/1color/") },
+        .{ .key = "path", .value = text(std.fmt.allocPrint(a, "{s}{s}", .{ row_path, rest }) catch @panic("OOM")) },
+        .{ .key = "row", .value = .{ .map = a.dupe(w.cbor.Entry, &.{
+            .{ .key = "kind", .value = text("read") },
+            .{ .key = "path", .value = text(row_path) },
             .{ .key = "prefix", .value = .{ .boolean = true } },
+            .{ .key = "role", .value = text("anyone") },
+            .{ .key = "handler", .value = text(handler) },
         }) catch @panic("OOM") } },
     }) catch @panic("OOM") };
+}
+
+/// A token read's arg on this app's prefix row `/1color/` (etc/app.json).
+fn tokenReq(a: std.mem.Allocator, rest: []const u8) Value {
+    return tokenRowReq(a, "/1color/", "1color.color-lookup.token", rest);
 }
 
 test "token reads (0.14.0): ?ids= one row per id in order; /<token>, /<token>/icon, /<token>/deploy; a BRC-161 icon only when http(s); anything else 404" {
@@ -1711,8 +1719,8 @@ test "token reads (0.14.0): ?ids= one row per id in order; /<token>, /<token>/ic
         try testing.expectEqual(@as(u64, 404), x.getUint("status").?);
         try testing.expect(x.get("headers") == null);
     }
-    // A route not under the row's address: 404.
-    const off: Value = .{ .map = &.{ .{ .key = "route", .value = text(try std.fmt.allocPrint(a, "/other/{s}", .{id_mine})) }, .{ .key = "match", .value = tokenReq(a, "").get("match").? } } };
+    // A route not under the row's path: 404.
+    const off: Value = .{ .map = &.{ .{ .key = "path", .value = text(try std.fmt.allocPrint(a, "/other/{s}", .{id_mine})) }, .{ .key = "row", .value = tokenReq(a, "").get("row").? } } };
     try testing.expectEqual(@as(u64, 404), (try ls.tokenRoute(a, try l.svc(), chain, null, off)).getUint("status").?);
     // 0.15.0 (D5): the rows carry the deploy's supply (`amount`) and its block `height` where the
     // overlay has the deploy placed under tm_color (its state's `placed`), null while unmined.
@@ -2038,42 +2046,59 @@ test "holders (0.15.0): /<token>/holders largest first, limit and skip, the coun
         try testing.expectEqual(@as(u64, 400), (try ls.tokenRoute(a, try l.svc(), chain, null, req(a, hpath, bad))).getUint("status").?);
 }
 
-test "the manifest (shruggr/skein#143): routes, filters and roles; no dispatch, reads or senders" {
+test "the manifest (skein next): rows under /1color, every function 1color.<program>.<fn>; the overlay's submit and sync rows as the engine names them; no filters, boxes or libp2p rows" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
     const j = (try std.json.parseFromSliceLeaky(std.json.Value, a, @embedFile("etc/app.json"), .{})).object;
-    try testing.expect(j.get("dispatch") == null and j.get("reads") == null);
-    const gated = j.get("roles").?.object.get("root").?.array.items;
-    // No `market` / `validator` (skein-overlay 0.12.0: every skein is both, always; no switch).
-    // 0.18.0 (skein-overlay 0.25.1): no `reindex` role or route, no `lookupVersion`, no libp2p receive row.
-    try testing.expectEqual(@as(usize, 3), gated.len);
-    for ([_][]const u8{ "register", "registerLookup", "deregisterLookup" }, gated) |x, g| try testing.expectEqualStrings(x, g.string);
-    try testing.expect(j.get("lookupVersion") == null);
-    for (j.get("routes").?.array.items) |r| {
-        const addr = r.object.get("address").?.string;
-        try testing.expect(!std.mem.eql(u8, addr, "reindex") and !std.mem.eql(u8, addr, "/skein/overlay/beef/1.0.0"));
+    // skein next: no filters, no per-function roles (one role per row), no dispatch / reads.
+    for ([_][]const u8{ "filters", "dispatch", "reads", "lookupVersion" }) |k| try testing.expect(j.get(k) == null);
+    try testing.expectEqual(@as(usize, 0), j.get("roles").?.object.count());
+    const Want = struct { kind: []const u8, path: []const u8, role: []const u8, handler: []const u8, checks: []const []const u8 = &.{}, recheck: ?[]const u8 = null, prefix: bool = false };
+    const want = [_]Want{
+        // The overlay's own submit and sync rows (skein-overlay next etc/app.json), in this app's name.
+        .{ .kind = "request", .path = "/1color/submit", .role = "anyone", .handler = "1color.overlay.submit", .checks = &.{ "chain.beef", "1color.overlay.admits" } },
+        .{ .kind = "request", .path = "/1color/sync", .role = "anyone", .handler = "1color.overlay.syncIntake", .checks = &.{"chain.beef"}, .recheck = "1color.overlay.unjudged" },
+        // Root's commands: register {topic, program} (no seed), the rest as the engine takes them.
+        .{ .kind = "request", .path = "/1color/register", .role = "root", .handler = "1color.overlay.register" },
+        .{ .kind = "request", .path = "/1color/deregister", .role = "root", .handler = "1color.overlay.deregister" },
+        .{ .kind = "request", .path = "/1color/registerLookup", .role = "root", .handler = "1color.overlay.registerLookup" },
+        .{ .kind = "request", .path = "/1color/deregisterLookup", .role = "root", .handler = "1color.overlay.deregisterLookup" },
+        .{ .kind = "read", .path = "/1color/lookup", .role = "anyone", .handler = "1color.overlay.lookup" },
+        .{ .kind = "read", .path = "/1color/listTopicManagers", .role = "anyone", .handler = "1color.overlay.listTopicManagers" },
+        .{ .kind = "read", .path = "/1color/listLookupServiceProviders", .role = "anyone", .handler = "1color.overlay.listLookupServiceProviders" },
+        .{ .kind = "read", .path = "/1color/getDocumentationForTopicManager", .role = "anyone", .handler = "1color.overlay.topicDocumentation" },
+        .{ .kind = "read", .path = "/1color/getDocumentationForLookupServiceProvider", .role = "anyone", .handler = "1color.overlay.lookupDocumentation" },
+        // The sync protocol's reads (the libp2p row /skein/overlay/sync/1.0.0 is gone).
+        .{ .kind = "read", .path = "/1color/holds", .role = "anyone", .handler = "1color.overlay.holds" },
+        .{ .kind = "read", .path = "/1color/anchors", .role = "anyone", .handler = "1color.overlay.anchors" },
+        .{ .kind = "read", .path = "/1color/admitted", .role = "anyone", .handler = "1color.overlay.admitted" },
+        .{ .kind = "read", .path = "/1color/syncFrame", .role = "anyone", .handler = "1color.overlay.sync" },
+        // The token list and a token's reads (one prefix row; exact rows win).
+        .{ .kind = "read", .path = "/1color/tokens", .role = "anyone", .handler = "1color.color-lookup.tokens" },
+        .{ .kind = "read", .path = "/1color/", .role = "anyone", .handler = "1color.color-lookup.token", .prefix = true },
+    };
+    const rows = j.get("routes").?.array.items;
+    try testing.expectEqual(want.len, rows.len);
+    for (want, rows) |x, r| {
+        const o = r.object;
+        try testing.expectEqualStrings(x.kind, o.get("kind").?.string);
+        try testing.expectEqualStrings(x.path, o.get("path").?.string);
+        try testing.expectEqualStrings(x.role, o.get("role").?.string);
+        try testing.expectEqualStrings(x.handler, o.get("handler").?.string);
+        try testing.expectEqual(x.prefix, if (o.get("prefix")) |p| p.bool else false);
+        const cs: []const std.json.Value = if (o.get("checks")) |c| c.array.items else &.{};
+        try testing.expectEqual(x.checks.len, cs.len);
+        for (x.checks, cs) |wc, c| try testing.expectEqualStrings(wc, c.string);
+        if (x.recheck) |rc| try testing.expectEqualStrings(rc, o.get("recheck").?.string) else try testing.expect(o.get("recheck") == null);
+        // No old-form keys on a row.
+        for ([_][]const u8{ "address", "transport", "filters", "program", "fn", "sender" }) |k| try testing.expect(o.get(k) == null);
+        // A read row takes no checks.
+        if (std.mem.eql(u8, x.kind, "read")) try testing.expect(o.get("checks") == null);
     }
-    try testing.expectEqualStrings("color-lookup.tokens", j.get("filters").?.object.get("tokens").?.string);
-    try testing.expectEqualStrings("color-lookup.token", j.get("filters").?.object.get("token").?.string);
-    var tokens_read = false;
-    var token_reads = false;
-    var register = false;
-    for (j.get("routes").?.array.items) |r| {
-        try testing.expect(r.object.get("sender") == null and r.object.get("program") == null);
-        const addr = r.object.get("address").?.string;
-        if (std.mem.eql(u8, addr, "/tokens")) {
-            tokens_read = r.object.get("handler") == null and r.object.get("prefix") == null and std.mem.eql(u8, r.object.get("filters").?.array.items[0].string, "tokens");
-        }
-        // 0.14.0: one prefix row `/` (the token's reads), a read route; no other prefix row; `/color/tokens` gone.
-        if (r.object.get("prefix")) |px| {
-            try testing.expect(px.bool and std.mem.eql(u8, addr, "/") and !token_reads);
-            token_reads = r.object.get("handler") == null and std.mem.eql(u8, r.object.get("filters").?.array.items[0].string, "token");
-        }
-        try testing.expect(!std.mem.eql(u8, addr, "/color/tokens"));
-        if (std.mem.eql(u8, addr, "register")) register = std.mem.eql(u8, r.object.get("handler").?.string, "overlay.register");
-    }
-    try testing.expect(tokens_read and token_reads and register);
+    // The engine's role is `overlay` (skein-overlay config.zig engine_role); the lookups config unchanged.
+    try testing.expect(j.get("programs").?.object.get("overlay") != null);
+    try testing.expectEqualStrings("color-lookup", j.get("config").?.object.get("overlay").?.object.get("lookups").?.object.get("ls_color").?.object.get("program").?.string);
 }
 
 test "tokens: newest first by the chain — unmined first, then the higher block, then the later position" {
