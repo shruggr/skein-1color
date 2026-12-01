@@ -15,6 +15,30 @@ app `1color`, the Zig module `1color`, the programs `color-topic` and
 (0.14.0: `/tokens`) and the pages under `/<app>/color/`. No aliases: the old names stop working
 everywhere (CHANGELOG.md).
 
+## skein next (branch `next`)
+
+On skein next (SPEC 7: every BEEF enters through the chain app) the manifest is rows, each function
+`1color.<program>.<fn>` (`etc/app.json`; the overlay engine `bin/overlay.wasm` is skein-overlay `next`'s,
+its rows mirrored under this app's name):
+
+| row | kind, role | checks / recheck → handler |
+|---|---|---|
+| `/1color/submit` | request, anyone | `chain.beef`, `1color.overlay.admits` → `1color.overlay.submit` (BRC-22: the body the BEEF; admitted now or refused 422, nothing written; a double spend refused 409 `ERR_SPENT` by the chain stage at the write; answered the STEAK) |
+| `/1color/sync` | request, anyone | `chain.beef`; recheck `1color.overlay.unjudged` → `1color.overlay.syncIntake` (the host's delivery, not offered over HTTP; a delivery the overlay judged already refused 409 `ERR_JUDGED`, nothing written; may stay undecided until a parent is admitted; answered `{txid, verdict}`) |
+| `/1color/register`, `/1color/deregister`, `/1color/registerLookup`, `/1color/deregisterLookup` | request, root | → `1color.overlay.<fn>`; the body dag-cbor `{topic, program}`, `{topic}`, `{service, program, topics?}`, `{service}` |
+| `/1color/lookup` (BRC-24, POST JSON `{service, query}`), `/1color/listTopicManagers`, `/1color/listLookupServiceProviders`, `/1color/getDocumentationForTopicManager`, `/1color/getDocumentationForLookupServiceProvider`, `/1color/holds`, `/1color/anchors`, `/1color/admitted`, `/1color/syncFrame` | read, anyone | → `1color.overlay.<fn>` (`getDocumentationFor…` → `topicDocumentation` / `lookupDocumentation`, `syncFrame` → `sync`) |
+| `/1color/tokens`, the prefix row `/1color/` | read, anyone | → `1color.color-lookup.tokens`, `1color.color-lookup.token` |
+
+No `filters`, boxes, libp2p rows or per-function roles. **Registering a token** is two signed requests from a
+holder of root, then its deploy delivered: `POST /1color/register {topic: "tm_color_<assetId>", program:
+"color-topic"}`, `POST /1color/registerLookup {service: "ls_color_<assetId>", program: "color-lookup", topics:
+["tm_color_<assetId>"]}` — no `seed`: the registrant seeds the topic by delivering the deploy's BEEF afterward
+(to `/1color/sync`, or the public `/1color/submit`), as any delivery. An image serving a token puts root's rows
+`/submit` (`chain.beef`, `1color.overlay.admits` → `1color.overlay.submit`) and `/lookup` (read →
+`1color.overlay.lookup`) beside them, for the host's bare `/submit` and `/lookup` routed by topic.
+`scripts/e2e/next-1color.ts` runs it end to end on skein next's host (milestone M0). Sections below that
+name boxes, messages, `seed`, filters or the libp2p sync row describe the released line (v0.20.x).
+
 ## What it is
 
 - **The topic manager** (`bin/color-topic.wasm`): one topic per token,
@@ -155,17 +179,16 @@ skein-host install https://github.com/shruggr/skein-chain --instance <handle>
 skein-host install https://github.com/shruggr/skein-1color --instance <handle>
 ```
 
-**Register a token**: root's messages in the app's box (skein
-docs/APPS.md §4), `skein plan` / `skein send` or any BRC-100 wallet, to the
-overlay engine (skein-overlay docs/OVERLAY.md "Register a topic",
-"Register a lookup service"), its topic then its lookup:
+**Register a token** (skein next): root's signed requests to the app's root rows (the body dag-cbor), to
+the overlay engine (skein-overlay docs/OVERLAY.md "Register a topic", "Register a lookup service"), its topic
+then its lookup, then the deploy's BEEF delivered (no `seed`):
 
 ```
-box:  register   (installed: <app>/register)
-body: {"fn": "register", "args": {"topic": "tm_color_<assetId>", "program": "color-topic"}}
-body: {"fn": "registerLookup", "args": {"service": "ls_color_<assetId>", "program": "color-lookup", "topics": ["tm_color_<assetId>"]}}
-body: {"fn": "deregisterLookup", "args": {"service": "ls_color_<assetId>"}}
-body: {"fn": "deregister", "args": {"topic": "tm_color_<assetId>"}}
+POST /1color/register          {"topic": "tm_color_<assetId>", "program": "color-topic"}
+POST /1color/registerLookup    {"service": "ls_color_<assetId>", "program": "color-lookup", "topics": ["tm_color_<assetId>"]}
+POST /1color/sync | /1color/submit   <the deploy's BEEF>
+POST /1color/deregisterLookup  {"service": "ls_color_<assetId>"}
+POST /1color/deregister        {"topic": "tm_color_<assetId>"}
 ```
 
 The asset id is the token id `<txid>_<vout>` (`<txid>_0` at output 0); the
@@ -282,9 +305,10 @@ AMM) carries these in its tree and manifest:
    --config` with `{"overlay": {"market": {"window": 40000}, "validator":
    {"every": 30000}}}`), else 40 000 and 30 000; each an integer from
    1 000 ms to a day.
-3. **The routes, filters and roles** (shruggr/skein#143, skein docs/APPS.md
-   §2: a route names its transport, address, filters and handler, no
-   sender; who may run a function is `roles`), as in `etc/app.json`:
+3. **The rows** (skein next: the table in "skein next" above; the app's rows named in its manifest, no
+   derived overlay wiring). What follows is the released line's manifest (v0.20.x: routes, filters and
+   roles, shruggr/skein#143; a route names its transport, address, filters and handler, no
+   sender; who may run a function is `roles`):
    - `{"address": "register", "handler": "overlay.register"}` with `roles:
      {"root": ["register", "registerLookup", "deregisterLookup"]}`: root's
      message reaches the engine's `register` / `deregister` and
@@ -320,15 +344,15 @@ AMM) carries these in its tree and manifest:
    - **The receive row** is gone (0.18.0, skein-overlay 0.25.1): the host
      submits a fetched BEEF as the normal submit message.
 4. **The register calls**, made by root once the app is installed, two
-   per token it runs: `{"fn": "register", "args": {"topic":
-   "tm_color_<assetId>", "program": "color-topic"}}`, then `{"fn":
-   "registerLookup", "args": {"service": "ls_color_<assetId>", "program":
-   "color-lookup", "topics": ["tm_color_<assetId>"]}}` (`tm_color` by
-   `register` alone); `deregisterLookup {service}` then `deregister
+   per token it runs (skein next: signed requests to `/1color/register` and `/1color/registerLookup`):
+   `{"topic": "tm_color_<assetId>", "program": "color-topic"}`, then `{"service": "ls_color_<assetId>",
+   "program": "color-lookup", "topics": ["tm_color_<assetId>"]}` (`tm_color` by
+   `register` alone), then the deploy's BEEF delivered; `deregisterLookup {service}` then `deregister
    {topic}` drop one.
 5. **`requires: ["chain/1"]`.**
 
-The rest (the http route `/submit`, the read route `/lookup` and its filter
+On skein next nothing is derived: the app's rows are its manifest's, and an image names root's `/submit`
+and `/lookup`. On the released line, the rest (the http route `/submit`, the read route `/lookup` and its filter
 `lookup`, the box `<app>` as an event route and a mailbox route) is derived
 from `config.overlay` by the install; a registered topic's gossip is routed
 by the engine's `subscribe` events (skein #119), not by routes. Keep the box

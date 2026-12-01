@@ -15,7 +15,7 @@ BRC-207's `color` or this repo's `1color`, with no alias (CHANGELOG.md).
 | lookup service | `bin/color-lookup.wasm`, `src/color_lookup.zig` | `color-lookup` | `ls_color`: three queries over its index, and over `tm_color` BRC-207's two with `topic: "tm_color"` (0.12.1); `ls_color_<assetId>`: BRC-207's two queries (0.9.0); fn `tokens`: the token list, a read (0.7.0); one index, `<app>/ls_color`, for every name |
 | discovery topic | the same program as the topic manager | `color-topic` | `tm_color`: every token's deploy output |
 | the library | `src/lib.zig` (module `1color`) | | the parsers, the rules, topic names, the verdict |
-| the engine | `bin/overlay.wasm` | `overlay` | shruggr/skein-overlay 0.20.2: serves the topics and lookups, keeps the registered sets (`register` / `deregister`, `registerLookup` / `deregisterLookup`), answers the sync protocol `/skein/overlay/sync/1.0.0` by its filter `sync` on the manifest's libp2p row (0.11.0) (0.18.0, skein-overlay 0.25.1: no receive row; the host submits a fetched BEEF as the normal submit message) |
+| the engine | `bin/overlay.wasm` | `overlay` | shruggr/skein-overlay (skein next: its `next` build): serves the topics and lookups, keeps the registered sets (`register` / `deregister`, `registerLookup` / `deregisterLookup`, root's request rows `/1color/<fn>`), answers the sync protocol by the read row `/1color/syncFrame` (the host carries the frames on `/skein/request/1.0.0`; the released line: its filter `sync` on the manifest's libp2p row `/skein/overlay/sync/1.0.0`) |
 
 The topic manager and the lookup service are programs on skein-overlay's
 contracts (`topic`, `lookup`). An app carries them in its tree with the
@@ -334,25 +334,29 @@ Read: `<token>/holders` answers them beside `count` and `rows`. No backfill: out
 ## Registering a token
 
 The overlay serves only the tokens root registered (#120 item 2; the
-calls are the engine's, skein-overlay 0.6.0 and 0.11.0 (root's box
-`<app>/register` since 0.7.7, `<app>/overlay` from 0.6.2), docs/OVERLAY.md
+calls are the engine's, skein-overlay 0.6.0 and 0.11.0; skein next: root's request rows
+`/1color/register`, `/1color/deregister`, `/1color/registerLookup`, `/1color/deregisterLookup`, each a
+signed request from a holder of root, the body dag-cbor; docs/OVERLAY.md
 "Register a topic", "Register a lookup service"). The manifest declares no
 topics; there are no topic prefixes anywhere, in the configuration or in
 the routes. A token is two registrations (0.9.0, BRC-207; David Case,
-2026-10-08), its topic, then its lookup:
+2026-10-08), its topic, then its lookup, and then its deploy delivered:
 
 ```
-{fn: "register",         args: {topic: "tm_color_<assetId>", program: "color-topic", seed?: [<deploy txid>]}}
-{fn: "registerLookup",   args: {service: "ls_color_<assetId>", program: "color-lookup", topics: ["tm_color_<assetId>"]}}
+POST /1color/register          {topic: "tm_color_<assetId>", program: "color-topic"}
+POST /1color/registerLookup    {service: "ls_color_<assetId>", program: "color-lookup", topics: ["tm_color_<assetId>"]}
+POST /1color/sync | /1color/submit   <the deploy's BEEF>
 ```
 
-and deregistering reverses both: `{fn: "deregisterLookup", args:
-{service}}`, then `{fn: "deregister", args: {topic}}`. The discovery topic
+and deregistering reverses both: `/1color/deregisterLookup {service}`, then `/1color/deregister {topic}`.
+skein next: `register` takes no `seed` (skein-overlay CF1; any other argument is refused): the registrant
+seeds a token's topic by delivering the deploy's BEEF after the register, to the sync row (the host's) or
+the public submit row, judged like any delivery. The discovery topic
 `tm_color` is registered by `register` alone (its lookup `ls_color` is the
 manifest's). The topic's register, in full:
 
-1. Root sends `{fn: "register", args: {topic, program:
-   "color-topic"}}` to the app's box `<app>/register`. The topic is
+1. Root sends `{topic, program: "color-topic"}` to `/1color/register` (the released line:
+   `{fn: "register", args: {…}}` to the app's box `<app>/register`). The topic is
    `tm_color_<assetId>` or `tm_color`; it follows from
    how the token was deployed (the deploy page shows it). The route
    `{address: "register", handler: "overlay.register"}` (relative; the
@@ -372,16 +376,13 @@ manifest's). The topic's register, in full:
    `beacon` on `<topic>-live` (every skein a market and a validator,
    always; the beat body the topic's view digest and, skein-overlay 0.14.0,
    its tip anchor and tail digest).
-4. With `seed: [txid, …]` (skein-overlay 0.7.8; the tokens page sends
-   the deploy's txid), the engine then judges each seed the instance's
-   chain state holds under the new topic only, oldest first over its held
-   ancestry, and admits it from the state — a token's topic gets its own
-   deploy without a resubmission.
+4. skein next: no seed. The deploy's BEEF is delivered after the register (the sync row or the public
+   submit), and the new topic judges it as any delivery. (The released line took `seed: [txid, …]`,
+   skein-overlay 0.7.8, judged in the register's step.)
 5. The step's result record is `{kind: "overlay-result", op: "register",
-   topic, active: true, changed, seeded?, missing?}`; the engine also
-   answers `{fn, request, replyTo, result: {topic, active, seeded?,
-   missing?}}` to a sender a message can reach. A seed `missing` (the
-   overlay never held it) is submitted the usual way.
+   topic, active: true, changed}` (skein next: the request is answered by the handler; no answer by
+   message, no `seeded` / `missing`; the released line answered `{fn, request, replyTo, result}` to a
+   sender a message can reach).
 6. From the next step the engine serves the topic, judged by
    `color-topic`: `/submit` with it in `X-Topics`, gossip on it, the
    listing, and the lookup (`ls_color` lists no `topics`, so it listens to
@@ -407,6 +408,10 @@ not remove what the topic admitted or the lookup's index of it.
   `color-lookup`;
 - `config.overlay`: no `topics`; `lookups` `ls_color`, `{"program":
   "color-lookup"}` with no `topics` list (0.12.0: `ls_color_deploys` gone);
+- skein next: the rows (README "skein next"): `/1color/submit` (`chain.beef`, `1color.overlay.admits`),
+  `/1color/sync` (`chain.beef`, recheck `1color.overlay.unjudged`), root's four command rows, the
+  engine's read rows under `/1color/`, `/1color/tokens` and the prefix row `/1color/`; no filters, boxes,
+  libp2p rows or per-function roles. The released line's routes, filters and roles follow;
 - the routes, filters and roles (shruggr/skein#143; no senders): the
   route `{"address": "register", "handler": "overlay.register"}` (root's
   `register` / `deregister`, `registerLookup` / `deregisterLookup`, box
