@@ -5,10 +5,9 @@
     .fingerprint = 0xe3543cf7525b39fc,
     .dependencies = .{
         // The topic and lookup contracts; the SDK (chain, app, sk, cbor) comes through it.
-        .skein_overlay = .{
-            .url = "https://github.com/shruggr/skein-overlay/archive/refs/tags/v0.28.1.tar.gz",
-            .hash = "skein_overlay-0.28.1-IMuNgTUkJQBrWcr3i13MRoKtAgcI17TISN4G6hrEj4PN",
-        },
+        // skein next: the local skein-overlay worktree (branch `next`), a path dependency for this
+        // build; the URL+hash pin is restored at release time.
+        .skein_overlay = .{ .path = "../wt-skein-overlay-next" },
     },
     .paths = .{
         "build.zig",
