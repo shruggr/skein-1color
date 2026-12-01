@@ -16,7 +16,6 @@
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
-      "skein/*": ["../../skein/*"],
       "@1sat-actions/*": ["./node_modules/@1sat/actions/dist/*"],
       "@bsv/sdk": ["./node_modules/@bsv/sdk/dist/types/mod.d.ts"],
       "@ipld/dag-cbor": ["./node_modules/@ipld/dag-cbor/dist/src/index.d.ts"],

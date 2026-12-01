@@ -8,7 +8,7 @@ export const PAGES = ["deploy", "tokens"] as const;
 export type Page = (typeof PAGES)[number];
 
 export interface Where {
-  /** The instance's base URL, no trailing slash: what its routes (`/sendMessage`, `/explore`) are under. */
+  /** The instance's base URL, no trailing slash: what its routes (`/<app>/register`, `/<app>/listTopicManagers`, …) are under. */
   base: string;
   /** The embedding app's name: its box, and its heads' prefix. */
   app: string;

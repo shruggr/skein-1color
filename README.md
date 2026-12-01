@@ -438,10 +438,19 @@ wallet asks for each when it is first used.
 ```
 cd web
 npm ci
-SKEIN_DIR=../../skein npm run build    # typecheck, then ../www; SKEIN_DIR: a skein checkout at web/lib/SKEIN_REV
-npm test                               # vitest: the page's place from its URL, the deploy input and the SDK's deploy from it, root's calls, the registered set and the answers, the sendMessage request, the deploy's submit, the register → lookup → submit chain and the wallet fallback
+npm run build                          # typecheck, then ../www (skein next: no SKEIN_DIR, no skein checkout bundled)
+npm test                               # vitest: the page's place from its URL, the deploy input and the SDK's deploy from it, root's calls, the registered sets and the answers, root's signed requests to the rows, the deploy's submit, the register → lookup → submit chain and the wallet fallback
 npm run typecheck
 ```
+
+**skein next** (plan-ox-port PX5): the tokens page sends root's calls as BRC-104-signed requests (the
+connected wallet's `@bsv/sdk` AuthFetch, its handshake under a `/@<handle>` prefix) to the app's rows
+`/<app>/register` `{topic, program}` (no seed), `/<app>/registerLookup`, `/<app>/deregisterLookup`,
+`/<app>/deregister` (role root), the answer dag-cbor `{fn, result | error}`; it reads the registered sets
+from `/<app>/listTopicManagers` and `/<app>/listLookupServiceProviders` (no explorer); after a register it
+delivers the token's deploy (the discovery lookup's BEEF, else the wallet's copy) to the public `/submit`
+under the topic, which judges it at once (an undecided submission is refused 422). Nothing of skein's own
+client is bundled (`web/lib/SKEIN_REV` gone). The text below the released line's.
 
 The stack is the AMM pages' (amm-poc `web/ui`): Vite, React, `@1sat/react`
 and `@1sat/connect` for the wallet, `@1sat/actions` for the deploy. Root's

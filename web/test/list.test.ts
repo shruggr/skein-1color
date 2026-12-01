@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import * as list from "../src/tokens/list";
-import { DISCOVERY, answerOf, assetIdOf, deployTxidOf, deregister, deregisterToken, discovery, lookupAnswerOf, lookupOf, lookupsOf, register, registerLookup, registerToken, tokenTopicOf, topicsOf } from "../src/tokens/list";
+import { DISCOVERY, answerOf, assetIdOf, deployTxidOf, deregister, deregisterToken, discovery, lookupAnswerOf, lookupOf, lookupsOfListing, register, registerLookup, registerToken, tokenTopicOf, topicsOfListing } from "../src/tokens/list";
 
 const txid = "cd".repeat(32);
 
 describe("root's calls: the engine's register / deregister, registerLookup / deregisterLookup (BRC-207)", () => {
-  it("register a token's topic, judged by color-topic, seeded with its deploy (skein-overlay 0.7.8)", () => {
-    expect(register(` tm_color_${txid}_0 `)).toEqual({ fn: "register", args: { topic: `tm_color_${txid}_0`, program: "color-topic", seed: [txid] } });
-    expect(register(`tm_color_${txid}_2`)).toEqual({ fn: "register", args: { topic: `tm_color_${txid}_2`, program: "color-topic", seed: [txid] } });
+  it("register a token's topic, judged by color-topic — skein next: {topic, program} only, NO seed (the deploy is delivered after)", () => {
+    expect(register(` tm_color_${txid}_0 `)).toEqual({ fn: "register", args: { topic: `tm_color_${txid}_0`, program: "color-topic" } });
+    expect(register(`tm_color_${txid}_2`)).toEqual({ fn: "register", args: { topic: `tm_color_${txid}_2`, program: "color-topic" } });
+    expect("seed" in register(`tm_color_${txid}_0`).args).toBe(false);
     expect(deployTxidOf(`tm_color_${txid}_2`)).toBe(txid);
     expect(assetIdOf(`tm_color_${txid}_2`)).toBe(`${txid}_2`);
   });
@@ -35,38 +36,27 @@ describe("root's calls: the engine's register / deregister, registerLookup / der
   });
 });
 
-describe("the registered set and the answers", () => {
-  it("the set's record: color-topic's topics", () => {
-    expect(topicsOf(undefined)).toEqual([]);
-    const rec = { kind: "overlay-topics", topics: [{ topic: "tm_other", program: "other-topic" }, { topic: DISCOVERY, program: "color-topic" }, { topic: `tm_color_${txid}_0`, program: "color-topic" }] };
-    expect(topicsOf(rec)).toEqual([DISCOVERY, `tm_color_${txid}_0`]);
-    expect(() => topicsOf({ kind: "color-tokens", topics: [`tm_color_${txid}_0`] })).toThrow(/registered topics/);
-    expect(() => topicsOf({ kind: "overlay-topics", topics: [`tm_color_${txid}_0`] })).toThrow(/registered topics/);
+describe("the registered sets (skein next: the read rows listTopicManagers / listLookupServiceProviders) and the answers ({fn, result})", () => {
+  it("the topics: the listing's names this page's — tm_color and every token topic, in order; others and malformed names left out", () => {
+    const listing = { tm_other: { name: "tm_other", shortDescription: "" }, [DISCOVERY]: { name: DISCOVERY, shortDescription: "1Color" }, [`tm_color_${txid}_0`]: { name: `tm_color_${txid}_0`, shortDescription: "" }, tm_color_bad: { name: "x" } };
+    expect(topicsOfListing(listing)).toEqual([DISCOVERY, `tm_color_${txid}_0`]);
+    expect(topicsOfListing({})).toEqual([]);
+    expect(() => topicsOfListing([`tm_color_${txid}_0`])).toThrow(/topic listing/);
+    expect(() => topicsOfListing(null)).toThrow(/topic listing/);
   });
-  it("the lookup set's record (<app>/lookups): color-lookup's services", () => {
-    expect(lookupsOf(undefined)).toEqual([]);
-    const rec = { kind: "overlay-lookups", lookups: [{ service: "ls_other", program: "other-lookup" }, { service: `ls_color_${txid}_0`, program: "color-lookup", topics: [`tm_color_${txid}_0`] }] };
-    expect(lookupsOf(rec)).toEqual([`ls_color_${txid}_0`]);
-    expect(() => lookupsOf({ kind: "overlay-topics", topics: [] })).toThrow(/registered lookups/);
-    expect(() => lookupsOf({ kind: "overlay-lookups", lookups: [`ls_color_${txid}_0`] })).toThrow(/registered lookups/);
+  it("the lookups: ls_color and every ls_color_<assetId>", () => {
+    expect(lookupsOfListing({ ls_other: {}, ls_color: {}, [`ls_color_${txid}_0`]: {}, ls_color_x: {} })).toEqual(["ls_color", `ls_color_${txid}_0`]);
+    expect(() => lookupsOfListing("x")).toThrow(/lookup listing/);
   });
-  it("a lookup registration's answer: {service, active}, or the refusal", () => {
-    expect(lookupAnswerOf({ kind: "overlay-result", op: "registerLookup", service: `ls_color_${txid}_0`, active: true, changed: true })).toEqual({ ok: true, service: `ls_color_${txid}_0`, active: true });
-    expect(lookupAnswerOf({ kind: "overlay-result", op: "registerLookup", error: "registerLookup: program x is not a role in programs" })).toEqual({ ok: false, message: "registerLookup: program x is not a role in programs" });
-    expect(lookupAnswerOf({ kind: "overlay-result", op: "register", topic: "x", active: true }).ok).toBe(false);
-  });
-  it("an answer: the step's result record", () => {
-    expect(answerOf({ kind: "overlay-result", op: "register", topic: `tm_color_${txid}_0`, active: true, changed: true })).toEqual({ ok: true, topic: `tm_color_${txid}_0`, active: true });
-    expect(answerOf({ kind: "overlay-result", op: "register", error: "registered with another program; deregister it first" })).toEqual({ ok: false, message: "registered with another program; deregister it first" });
+  it("a register / deregister answer's result {topic, active}, else not in the shape", () => {
+    expect(answerOf({ topic: `tm_color_${txid}_0`, active: true })).toEqual({ ok: true, topic: `tm_color_${txid}_0`, active: true });
+    expect(answerOf({ topic: `tm_color_${txid}_0`, active: false })).toEqual({ ok: true, topic: `tm_color_${txid}_0`, active: false });
     expect(answerOf({}).ok).toBe(false);
+    expect(answerOf(undefined).ok).toBe(false);
   });
-  it("a register's seeding: seeded / missing (untaken when present)", () => {
-    expect(answerOf({ kind: "overlay-result", op: "register", topic: `tm_color_${txid}_0`, active: true, changed: true, seeded: [txid], missing: [] }))
-      .toEqual({ ok: true, topic: `tm_color_${txid}_0`, active: true, seeding: { seeded: [txid], missing: [], untaken: [] } });
-    expect(answerOf({ kind: "overlay-result", op: "register", topic: `tm_color_${txid}_0`, active: true, changed: false, seeded: [], missing: [txid] }))
-      .toEqual({ ok: true, topic: `tm_color_${txid}_0`, active: true, seeding: { seeded: [], missing: [txid], untaken: [] } });
-    expect(answerOf({ kind: "overlay-result", op: "register", topic: `tm_color_${txid}_0`, active: true, seeded: [], missing: [], untaken: [txid] }).ok && "seeding")
-      .toBe("seeding");
+  it("a lookup registration's result {service, active}, else not in the shape", () => {
+    expect(lookupAnswerOf({ service: `ls_color_${txid}_0`, active: true })).toEqual({ ok: true, service: `ls_color_${txid}_0`, active: true });
+    expect(lookupAnswerOf({ topic: "x", active: true }).ok).toBe(false);
   });
 });
 
@@ -77,7 +67,7 @@ describe("market and validator are not switches (skein-overlay 0.12.0, David 202
     const page = readFileSync(new URL("../src/tokens/main.tsx", import.meta.url), "utf8");
     expect(page).not.toMatch(/fn: "(market|validator)"|switchRole|roleSwitch/);
   });
-  it("the set's record is read for its topics alone", () => {
-    expect(topicsOf({ kind: "overlay-topics", topics: [{ topic: `tm_color_${txid}_0`, program: "color-topic" }] })).toEqual([`tm_color_${txid}_0`]);
+  it("the listing is read for its names alone", () => {
+    expect(topicsOfListing({ [`tm_color_${txid}_0`]: { name: "anything", shortDescription: "x", documentationURL: "y" } })).toEqual([`tm_color_${txid}_0`]);
   });
 });

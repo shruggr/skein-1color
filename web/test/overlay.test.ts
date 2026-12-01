@@ -2,8 +2,9 @@
 // submit under the discovery topic, and a token topic's own deploy submitted
 // after its register (from the discovery lookup, or the wallet's copy).
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { WalletInterface } from "@bsv/sdk";
-import { appBaseOf, authFetchOf, hostRootOf, listTokens, submitBeef, submitDeployToTopic, submitWalletDeploy, tokenOfTopic, type Fetch } from "../src/overlay";
+import { appBaseOf, hostRootOf, listTokens, submitBeef, submitDeployToTopic, submitWalletDeploy, tokenOfTopic, type Fetch } from "../src/overlay";
+import { Instance } from "../src/tokens/instance";
+import { PrivateKey, ProtoWallet, type WalletInterface } from "@bsv/sdk";
 import { whereOf } from "../src/where";
 
 const txid = "ec".repeat(32);
@@ -51,13 +52,15 @@ describe("the deploy page's submit", () => {
     expect(await submitBeef(hostRootOf(dev), beef, ["tm_color"], f)).toBe(ADMITTED);
     expect(sent.map((x) => x.url)).toEqual(["http://127.0.0.1:8100/submit"]);
   });
-  it("a refusal or an answer that is not a STEAK is an error; a 503 is not decided yet", async () => {
+  it("a refusal or an answer that is not a STEAK is an error — skein next: an undecided submission refused 422 at once, and a 503 (the host's ERR_UNAVAILABLE), are errors too", async () => {
     const bad: Fetch = async () => new Response('{"status":"error","message":"no X-Topics"}', { status: 400 });
     await expect(submitBeef(root, beef, ["tm_color"], bad)).rejects.toThrow(/HTTP 400/);
     const notSteak: Fetch = async () => new Response("[]", { status: 200 });
     await expect(submitBeef(root, beef, ["tm_color"], notSteak)).rejects.toThrow(/not a STEAK/);
-    const later: Fetch = async () => new Response('{"status":"error"}', { status: 503, headers: { "retry-after": "30" } });
-    expect(await submitBeef(root, beef, ["tm_color"], later)).toBe("not decided yet (resubmit after 30 s)");
+    const undecided: Fetch = async () => new Response('{"status":"error","code":"ERR_NOT_ADMITTED","description":"undecided"}', { status: 422 });
+    await expect(submitBeef(root, beef, ["tm_color"], undecided)).rejects.toThrow(/HTTP 422 .*ERR_NOT_ADMITTED/);
+    const down: Fetch = async () => new Response('{"status":"error","code":"ERR_UNAVAILABLE"}', { status: 503, headers: { "retry-after": "30" } });
+    await expect(submitBeef(root, beef, ["tm_color"], down)).rejects.toThrow(/HTTP 503/);
   });
 });
 
@@ -81,10 +84,11 @@ describe("unsigned: the submit is plain fetch (shruggr/skein#135; David 2026-10-
 });
 
 describe("signed: the lookup goes through the wallet's BRC-104 client", () => {
-  it("authFetchOf hands the request to the box's AuthFetch", async () => {
+  it("the instance's signed() hands the request to its AuthFetch", async () => {
     const calls: Array<[string, RequestInit | undefined]> = [];
-    const box = { af: { fetch: async (u: string, i?: RequestInit) => { calls.push([u, i]); return new Response(JSON.stringify({ tm_color: { outputsToAdmit: [], coinsToRetain: [], coinsRemoved: [] } }), { status: 200 }); } } };
-    const f = authFetchOf(box as never);
+    const inst = new Instance(new ProtoWallet(PrivateKey.fromHex("02".repeat(32))) as unknown as WalletInterface, root);
+    (inst.af as unknown as { fetch: unknown }).fetch = async (u: string, i?: RequestInit) => { calls.push([u, i]); return new Response(JSON.stringify({ tm_color: { outputsToAdmit: [], coinsToRetain: [], coinsRemoved: [] } }), { status: 200 }); };
+    const f = inst.signed();
     expect(await submitBeef(root, beef, ["tm_color"], f)).toBe("taken by no topic");
     expect(calls).toHaveLength(1);
     expect(calls[0]![0]).toBe(`${root}/submit`);
@@ -148,7 +152,7 @@ describe("a token topic's own deploy", () => {
     await expect(submitDeployToTopic(root, `tm_color_${txid}_0`, undefined, f, f)).rejects.toThrow(/no wallet/);
     expect(sent.every((s) => s.url.endsWith("/lookup"))).toBe(true);
   });
-  it("a register's seeding answered the deploy missing (skein-overlay 0.7.8): the wallet's copy, no lookup, under tm_color and tm_color_<txid>_<vout>", async () => {
+  it("the wallet's copy alone (submitWalletDeploy): no lookup, under tm_color and tm_color_<txid>_<vout>", async () => {
     const { f, sent } = stub([]);
     const wallet = {
       listOutputs: async () => ({ totalOutputs: 1, outputs: [{ outpoint: `${txid}.2`, satoshis: 1, spendable: true }], BEEF: beef }),

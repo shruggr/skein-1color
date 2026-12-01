@@ -2,18 +2,20 @@
  * The overlay the pages are served from, over its HTTP routes
  * (skein-overlay docs/OVERLAY.md "Submitting" and the routes table). The
  * submit is a plain `fetch`, unsigned: the skein admits an unsigned POST at a
- * row whose filter validates the payload (shruggr/skein#135), and the
- * overlay's `submit` row is `sender "*", filter "beef"` (David 2026-10-08:
- * "We shouldn't be using authfetch for the submit http method"; AuthFetch
- * refuses the X-Topics header). The lookup goes through the connected
- * wallet's BRC-104 client (`signedFetch`, skein's `RawBox` AuthFetch). The
+ * row whose check validates the payload (skein next: the image's root row
+ * `/submit`, anyone, checks `chain.beef` and the overlay's `admits`; David
+ * 2026-10-08: "We shouldn't be using authfetch for the submit http method";
+ * AuthFetch refuses the X-Topics header). The lookup goes through the
+ * connected wallet's BRC-104 client (the tokens page's `Instance.signed()`,
+ * src/tokens/instance.ts; skein next: no skein checkout is bundled). The
  * `Fetch` parameters are there for tests.
  *
  * - `POST <host root>/submit`: the BEEF as the body, `X-Topics` a comma list;
- *   BRC-22 (skein-overlay 0.9.1): the request waits and answers the STEAK
- *   `{<topic>: {outputsToAdmit, coinsToRetain, coinsRemoved}}`; 503 with
- *   Retry-After when nothing is decided yet (the submission stands; a
- *   resubmission polls it).
+ *   BRC-22: answered the STEAK `{<topic>: {outputsToAdmit, coinsToRetain,
+ *   coinsRemoved}}`. skein next: judged at the door — a submission the topic
+ *   cannot decide yet (a parent it does not hold) is refused at once, 422
+ *   ERR_NOT_ADMITTED (nothing stands, nothing to poll); a repeat answers the
+ *   STEAK from the applied record.
  * - `POST <host root>/lookup {service, query}` →
  *   `{type: "output-list", outputs: [{beef, outputIndex}]}`.
  * - `GET <app base>/tokens?limit&skip` (a read, plain fetch; 0.14.0, was
@@ -32,7 +34,6 @@
  */
 import type { WalletInterface } from "@bsv/sdk";
 import { assetBasket } from "@bsv/color-permission-module";
-import { RawBox } from "skein/src/client/raw.ts";
 import { DISCOVERY } from "./tokens/list";
 
 export { DISCOVERY };
@@ -49,20 +50,6 @@ export type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 /** The browser's own `fetch`, unsigned: the submit's. */
 export const plainFetch: Fetch = (url, init) => fetch(url, init);
 
-/**
- * The connected wallet's BRC-104 client to the instance at `base` (the
- * instance's place, `where.base`, not the app's): skein's `RawBox` AuthFetch,
- * which shakes hands under a `/@<handle>` prefix too.
- */
-export function signedFetch(wallet: WalletInterface, base: string): Fetch {
-  return authFetchOf(new RawBox(wallet, base));
-}
-
-/** A `RawBox`'s AuthFetch as a `Fetch` (the tokens page reuses its instance's). */
-export function authFetchOf(box: RawBox): Fetch {
-  return (url, init) => box.af.fetch(url, init as Parameters<RawBox["af"]["fetch"]>[1]);
-}
-
 /** The app's routes' base: `<base>/<app>`. */
 export function appBaseOf(w: { base: string; app: string }): string {
   return `${w.base}/${w.app}`;
@@ -75,9 +62,10 @@ export function hostRootOf(w: { base: string }): string {
 
 /**
  * Submit a BEEF under topics (BRC-22): the answer, in words — the topics that
- * admitted outputs (from the STEAK), "taken by no topic", or, on a 503, "not
- * decided yet". Any other status is an error. Unsigned: plain `fetch` unless
- * a test passes `f`.
+ * admitted outputs (from the STEAK), or "taken by no topic". Any other status
+ * is an error with the door's answer (skein next: 422 ERR_NOT_ADMITTED for a
+ * submission the topic cannot decide yet; a 503 is the host's ERR_UNAVAILABLE).
+ * Unsigned: plain `fetch` unless a test passes `f`.
  */
 export async function submitBeef(root: string, beef: ArrayLike<number>, topics: string[], f: Fetch = plainFetch): Promise<string> {
   const r = await f(`${root}/submit`, {
@@ -86,7 +74,6 @@ export async function submitBeef(root: string, beef: ArrayLike<number>, topics: 
     body: Uint8Array.from(beef) as unknown as BodyInit,
   });
   const text = await r.text();
-  if (r.status === 503) return `not decided yet (resubmit after ${r.headers.get("retry-after") ?? "a while"} s)`;
   if (r.status !== 200) throw new Error(`submit: HTTP ${r.status} ${text.slice(0, 200)}`);
   let steak: unknown;
   try { steak = JSON.parse(text); } catch { /* below */ }
@@ -167,9 +154,9 @@ export async function submitDeployToTopic(root: string, topic: string, wallet: W
 
 /**
  * The wallet's copy of a token's deploy submitted under the discovery topic
- * and the token's: for a deploy the overlay never held (a register's seeding
- * answered it `missing`, skein-overlay 0.7.8). `why` begins the error when the
- * wallet cannot give it. The submit is plain `fetch` (`submitF`, for tests).
+ * and the token's: for a deploy the discovery lookup does not have. `why`
+ * begins the error when the wallet cannot give it. The submit is plain `fetch`
+ * (`submitF`, for tests).
  */
 export async function submitWalletDeploy(root: string, topic: string, wallet: WalletInterface | undefined, why = "the overlay does not hold the deploy", submitF: Fetch = plainFetch): Promise<Submitted> {
   const { txid, vout } = tokenOfTopic(topic);

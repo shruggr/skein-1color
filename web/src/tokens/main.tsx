@@ -1,24 +1,22 @@
 /**
  * The tokens this overlay serves: root's page (the key holding root on the
  * instance, shruggr/skein#143). Reads the overlay engine's registered topics
- * and lookups (the heads `<app>/topics` and `<app>/lookups`, through the
- * explorer, root's read), and changes them by root's messages to the app's
- * box `<app>/register` (skein-overlay 0.7.7+; the route's handler
- * `overlay.register` is gated by root, skein-overlay 0.10.0). A token is two
- * registrations (BRC-207; David Case, 2026-10-08): `register` of its topic
- * `tm_color_<assetId>`, then `registerLookup` of `ls_color_<assetId>`
- * (skein-overlay 0.11.0); deregistering reverses both. Each token shows its
- * symbol and icon from its deploy (the read `/<app>/tokens`: the icon by
- * its `iconUrl`, 0.14.0).
- * A token's register seeds its topic with the token's deploy (skein-overlay
- * 0.7.8, `seed: [<deploy txid>]`): the engine judges it from what the
- * instance's chain state holds, and the answer says `seeded` or `missing`.
- * Missing (the overlay never held the deploy), the page submits the wallet's
- * copy (src/overlay.ts `submitWalletDeploy`). "Submit deploy to this
- * overlay" submits the deploy on demand (`submitDeployToTopic`: the discovery
- * lookup's, else the wallet's). The lookup goes signed, through the
- * instance's BRC-104 client; the submit is a plain `fetch`, unsigned
- * (shruggr/skein#135).
+ * and lookups (skein next: the app's read rows `/<app>/listTopicManagers` and
+ * `/<app>/listLookupServiceProviders`), and changes them by root's signed
+ * requests to the app's rows (`/<app>/register`, `/<app>/registerLookup`,
+ * `/<app>/deregisterLookup`, `/<app>/deregister`, role root; src/tokens/
+ * instance.ts). A token is two registrations (BRC-207; David Case,
+ * 2026-10-08): `register` of its topic `tm_color_<assetId>`, then
+ * `registerLookup` of `ls_color_<assetId>`; deregistering reverses both. Each
+ * token shows its symbol and icon from its deploy (the read `/<app>/tokens`:
+ * the icon by its `iconUrl`, 0.14.0).
+ * skein next (skein-overlay CF1): a register carries no seed. Once the topic is
+ * registered the page DELIVERS the token's deploy: its BEEF from the discovery
+ * lookup, else the wallet's copy, submitted under the topic at the host root
+ * (src/overlay.ts `submitDeployToTopic`; the public `/submit` row judges it at
+ * once — refused 422 when it cannot decide). "Submit deploy to this overlay"
+ * delivers it again on demand. The lookup goes signed, through the instance's
+ * BRC-104 client; the submit is a plain `fetch`, unsigned (shruggr/skein#135).
  *
  * Market and validator are not switches (skein-overlay 0.12.0; David,
  * 2026-10-09: every skein is a market and a validator from install, always):
@@ -31,8 +29,8 @@ import { mount } from "../shell";
 import { Id, Ids } from "../Id";
 import { whereOf } from "../where";
 import { Instance } from "./instance";
-import { appBaseOf, authFetchOf, hostRootOf, listTokens, submitDeployToTopic, submitWalletDeploy, type Listed, type Submitted } from "../overlay";
-import { DISCOVERY, answerOf, deployTxidOf, deregisterToken, discovery, lookupAnswerOf, lookupOf, lookupsOf, register, registerToken, topicsOf, type Call, type Seeding } from "./list";
+import { appBaseOf, hostRootOf, listTokens, submitDeployToTopic, type Listed, type Submitted } from "../overlay";
+import { DISCOVERY, answerOf, deregisterToken, discovery, lookupAnswerOf, lookupOf, lookupsOfListing, register, registerToken, topicsOfListing, type Call } from "./list";
 
 const where = whereOf(location.href);
 
@@ -50,9 +48,8 @@ function TokensPage() {
   const load = useCallback(async () => {
     if (!inst || !where) return;
     try {
-      const set = await inst.head(`${where.app}/topics`);
-      setTopics(topicsOf(set));
-      setLookups(lookupsOf(await inst.head(`${where.app}/lookups`)));
+      setTopics(topicsOfListing(await inst.topicListing(where.app)));
+      setLookups(lookupsOfListing(await inst.lookupListing(where.app)));
       setReadErr("");
     }
     catch (e) { setTopics(undefined); setReadErr((e as Error).message); }
@@ -61,44 +58,30 @@ function TokensPage() {
   }, [inst]);
   useEffect(() => { void load(); }, [load]);
 
-  /** The token's deploy submitted under its topic: from the discovery lookup, or the wallet's copy; `walletOnly` the wallet's. */
-  async function submitDeploy(t: string, prefix = "", walletOnly = false): Promise<{ ok: boolean; text: string }> {
+  /** The token's deploy delivered under its topic (skein next: after its register, no seed): from the discovery lookup, or the wallet's copy. */
+  async function submitDeploy(t: string, prefix = ""): Promise<{ ok: boolean; text: string }> {
     if (!where || !inst) return { ok: false, text: where ? "no wallet connected" : "no app" };
     try {
-      const f = authFetchOf(inst.box);
-      const r: Submitted = walletOnly
-        ? await submitWalletDeploy(hostRootOf(where), t, wallet ?? undefined, "the overlay's chain state does not hold the deploy")
-        : await submitDeployToTopic(hostRootOf(where), t, wallet ?? undefined, f);
-      const from = r.via === "lookup" ? "from the discovery lookup" : walletOnly ? "from your wallet" : "from your wallet (the discovery lookup had none)";
-      return { ok: true, text: `${prefix}deploy submitted ${from} under ${r.topics.join(", ")}: ${r.answer}.` };
-    } catch (e) { return { ok: false, text: `${prefix}deploy not submitted: ${(e as Error).message}` }; }
-  }
-
-  /** What a token's register seeded (skein-overlay 0.7.8): the deploy seeded, or missing (→ the wallet's copy), or held but not taken. */
-  async function afterSeeding(topic: string, s: Seeding | undefined): Promise<{ ok: boolean; text: string }> {
-    const deploy = deployTxidOf(topic);
-    const seeded = `seeded: ${s?.seeded.length ? s.seeded.join(", ") : "none"}; missing: ${s?.missing.length ? s.missing.join(", ") : "none"}`;
-    if (s?.seeded.includes(deploy)) return { ok: true, text: `${topic}: registered; the deploy was seeded from the overlay's chain state (${seeded}).` };
-    if (s?.untaken.includes(deploy)) return { ok: false, text: `${topic}: registered; the overlay holds the deploy, but the topic took nothing of it (${seeded}).` };
-    // Missing (or an engine before 0.7.8, which answers no seeding): the wallet's copy.
-    setBusy(`${topic}:submit`);
-    return submitDeploy(topic, `${topic}: registered (${s ? seeded : "no seeding in the answer"}); `, true);
+      const r: Submitted = await submitDeployToTopic(hostRootOf(where), t, wallet ?? undefined, inst.signed());
+      const from = r.via === "lookup" ? "from the discovery lookup" : "from your wallet (the discovery lookup had none)";
+      return { ok: true, text: `${prefix}deploy delivered ${from} under ${r.topics.join(", ")}: ${r.answer}.` };
+    } catch (e) { return { ok: false, text: `${prefix}deploy not delivered: ${(e as Error).message}` }; }
   }
 
   /**
-   * Root's calls, in order, each answered before the next: a token's register (its topic, seeded,
-   * then its lookup), its deregister (its lookup, then its topic), or one call (the discovery switch).
-   * The first refusal stops the rest.
+   * Root's calls, in order, each answered before the next: a token's register (its topic, then its
+   * lookup, then its deploy delivered), its deregister (its lookup, then its topic), or one call (the
+   * discovery switch). The first refusal stops the rest.
    */
   async function run(label: string, cs: Call[]) {
     if (!inst || !where) return;
     setBusy(label); setNote(undefined);
     const said: string[] = [];
     let ok = true;
-    let seeded: { topic: string; seeding?: Seeding } | undefined;
+    let registered: string | undefined;
     try {
       for (const c of cs) {
-        const v = await inst.call(`${where.app}/register`, c);
+        const v = await inst.call(where.app, c);
         if (c.fn === "registerLookup" || c.fn === "deregisterLookup") {
           const a = lookupAnswerOf(v);
           if (!a.ok) { ok = false; said.push(a.message); break; }
@@ -107,13 +90,14 @@ function TokensPage() {
         }
         const a = answerOf(v);
         if (!a.ok) { ok = false; said.push(a.message); break; }
-        if (a.active && c.fn === "register" && a.topic !== DISCOVERY) seeded = { topic: a.topic, seeding: a.seeding };
-        else said.push(`${a.topic}: ${a.active ? "registered" : "not registered"}`);
+        said.push(`${a.topic}: ${a.active ? "registered" : "not registered"}`);
+        if (a.active && c.fn === "register" && a.topic !== DISCOVERY) registered = a.topic;
       }
     } catch (e) { ok = false; said.push((e as Error).message); }
-    if (seeded) {
-      const s = await afterSeeding(seeded.topic, seeded.seeding);
-      setNote({ ok: ok && s.ok, text: [s.text, ...said].join(" ") });
+    if (ok && registered) {
+      setBusy(`${registered}:submit`);
+      const s = await submitDeploy(registered, `${registered}: `);
+      setNote({ ok: s.ok, text: [...said, s.text].join("; ") });
     } else setNote({ ok, text: said.join("; ") });
     setBusy("");
     await load();
@@ -134,7 +118,7 @@ function TokensPage() {
   return (
     <>
       <h1>Tokens on this overlay</h1>
-      <p className="mut small">The overlay serves only the tokens registered with it, each a topic <code>tm_color_&lt;assetId&gt;</code> and its lookup <code>ls_color_&lt;assetId&gt;</code> (BRC-207), the asset id the token's id: <code>&lt;txid&gt;_0</code> for a token deployed at output 0, <code>&lt;txid&gt;_&lt;vout&gt;</code> for a BRC-161 token at another output. The deploy page shows the topic of a new token. Changing it is root's (the key that claimed the instance, or one root granted): messages from your wallet to the box <code>{where.app}/register</code> of <code>{where.base}</code>.</p>
+      <p className="mut small">The overlay serves only the tokens registered with it, each a topic <code>tm_color_&lt;assetId&gt;</code> and its lookup <code>ls_color_&lt;assetId&gt;</code> (BRC-207), the asset id the token's id: <code>&lt;txid&gt;_0</code> for a token deployed at output 0, <code>&lt;txid&gt;_&lt;vout&gt;</code> for a BRC-161 token at another output. The deploy page shows the topic of a new token. Changing it is root's (the key that claimed the instance, or one root granted): signed requests from your wallet to the rows <code>/{where.app}/register</code> and <code>/{where.app}/registerLookup</code> of <code>{where.base}</code>; once registered, the token's deploy is delivered to the topic.</p>
       {status !== "connected" && <p className="mut">Connect the wallet holding root on this skein.</p>}
       {readErr && <p className="status bad">The list: <Ids text={readErr} /></p>}
       {inst && (

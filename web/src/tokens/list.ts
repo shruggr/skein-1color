@@ -1,8 +1,7 @@
 /**
  * The tokens this overlay serves: the overlay engine's registered topics
- * and lookup services (skein-overlay 0.6.0 / 0.11.0, docs/OVERLAY.md
- * "Register a topic", "Register a lookup service"), the messages that change
- * them, the answers. Pure; the page sends and reads.
+ * and lookup services, the calls that change them, the answers. Pure; the
+ * page sends and reads (src/tokens/instance.ts).
  *
  * A token is two registrations (BRC-207; David Case, 2026-10-08): its topic
  * `tm_color_<assetId>` (judged by color-topic) and its lookup
@@ -10,19 +9,16 @@
  * `<txid>_<vout>` (`<txid>_0` at output 0). Registered in that order,
  * deregistered in the reverse (`registerToken`, `deregisterToken`).
  *
- * The topic set is the engine's head `<app>/topics`, `{kind: "overlay-topics",
- * topics: [{topic, program}]}`; the lookup set `<app>/lookups`, `{kind:
- * "overlay-lookups", lookups: [{service, program, topics?}]}`. Messages to the
- * app's box `<app>/register` (skein-overlay 0.7.7): `{fn: "register", args:
- * {topic, program: "color-topic", seed?}}`, `{fn: "deregister", args:
- * {topic}}`, `{fn: "registerLookup", args: {service, program:
- * "color-lookup", topics}}`, `{fn: "deregisterLookup", args: {service}}`;
- * the topic a token's `tm_color_<txid>_<vout>` or `tm_color`. A token's register seeds its topic with its deploy
- * (skein-overlay 0.7.8): `seed: [<the deploy txid>]`, judged from what the
- * instance's chain state holds. The step's answer is its result record (its
- * CID on stdout): `{kind: "overlay-result", op, topic, active, changed,
- * seeded?, missing?, untaken?}` or `{kind: "overlay-result", op, error}` for a
- * refusal.
+ * skein next (plan-ox-port PX2/PX5; skein-overlay next CF1): root's requests to
+ * the app's rows `/<app>/register` `{topic, program: "color-topic"}` — NO seed:
+ * the registrant delivers the deploy afterwards, a submission of its BEEF under
+ * the topic (src/overlay.ts `submitDeployToTopic`) — `/<app>/deregister`
+ * `{topic}`, `/<app>/registerLookup` `{service, program: "color-lookup",
+ * topics}`, `/<app>/deregisterLookup` `{service}`. Each answered `{fn, result:
+ * {topic, active}}` / `{fn, result: {service, active}}`, or `{fn, error: {code,
+ * message}}`. The registered sets are read from the app's read rows
+ * `/<app>/listTopicManagers` and `/<app>/listLookupServiceProviders` (their
+ * names; `topicsOfListing`, `lookupsOfListing`).
  */
 
 export const DISCOVERY = "tm_color";
@@ -35,7 +31,7 @@ export const TOPIC_PREFIX = "tm_color_";
 export const LOOKUP_PREFIX = "ls_color_";
 
 export type Call =
-  | { fn: "register"; args: { topic: string; program: string; seed?: string[] } }
+  | { fn: "register"; args: { topic: string; program: string } }
   | { fn: "deregister"; args: { topic: string } }
   | { fn: "registerLookup"; args: { service: string; program: string; topics: string[] } }
   | { fn: "deregisterLookup"; args: { service: string } };
@@ -72,10 +68,10 @@ export function lookupOf(topic: string): string {
   return LOOKUP_PREFIX + assetIdOf(topic);
 }
 
-/** Register a token's topic, judged by color-topic, seeded with its deploy (skein-overlay 0.7.8). */
+/** Register a token's topic, judged by color-topic (skein next: no seed — the deploy is delivered after, `submitDeployToTopic`). */
 export function register(topic: string): Call {
   const t = tokenTopicOf(topic);
-  return { fn: "register", args: { topic: t, program: PROGRAM, seed: [deployTxidOf(t)] } };
+  return { fn: "register", args: { topic: t, program: PROGRAM } };
 }
 
 /** Register a token's lookup `ls_color_<assetId>`, answered by color-lookup, hearing its topic (skein-overlay 0.11.0). */
@@ -105,71 +101,37 @@ export function discovery(on: boolean): Call {
   return on ? { fn: "register", args: { topic: DISCOVERY, program: PROGRAM } } : deregister(DISCOVERY);
 }
 
-export interface Registered {
-  topic: string;
-  program: string;
-}
-
-/** The registered set's record; [] for none (the head not written yet). */
-export function registeredOf(record: unknown): Registered[] {
-  if (record === undefined) return [];
-  const r = record as { kind?: unknown; topics?: unknown };
-  const ok = (e: unknown) => typeof (e as Registered)?.topic === "string" && typeof (e as Registered)?.program === "string";
-  if (r.kind !== "overlay-topics" || !Array.isArray(r.topics) || !r.topics.every(ok)) {
-    throw new Error('the head is not the registered topics ({kind: "overlay-topics", topics: [{topic, program}]})');
-  }
-  return (r.topics as Registered[]).map(({ topic, program }) => ({ topic, program }));
-}
-
-/** The topics of the set that color-topic judges. */
-export function topicsOf(record: unknown): string[] {
-  return registeredOf(record).filter((e) => e.program === PROGRAM).map((e) => e.topic);
-}
-
-/** The registered lookup set's record (`<app>/lookups`): the services color-lookup answers; [] for none. */
-export function lookupsOf(record: unknown): string[] {
-  if (record === undefined) return [];
-  const r = record as { kind?: unknown; lookups?: unknown };
-  const ok = (e: unknown) => typeof (e as { service?: unknown })?.service === "string" && typeof (e as { program?: unknown })?.program === "string";
-  if (r.kind !== "overlay-lookups" || !Array.isArray(r.lookups) || !r.lookups.every(ok)) {
-    throw new Error('the head is not the registered lookups ({kind: "overlay-lookups", lookups: [{service, program, topics?}]})');
-  }
-  return (r.lookups as Array<{ service: string; program: string }>).filter((e) => e.program === LOOKUP_PROGRAM).map((e) => e.service);
-}
-
 /**
- * A register's seeding (skein-overlay 0.7.8): `seeded` the seeds the topic
- * holds now, `missing` the seeds the instance's chain state does not hold,
- * `untaken` the held seeds the topic took nothing of.
+ * The registered topics color-topic judges, from the app's `listTopicManagers`
+ * read (`{<name>: {name, shortDescription, …}}`): the discovery topic and
+ * every token's topic, in the listing's order. Anything else (another app's
+ * topic, a malformed name) is not this page's. Throws on a listing that is no
+ * object.
  */
-export interface Seeding {
-  seeded: string[];
-  missing: string[];
-  untaken: string[];
+export function topicsOfListing(listing: unknown): string[] {
+  if (!listing || typeof listing !== "object" || Array.isArray(listing)) throw new Error("the topic listing is not an object of topic managers");
+  return Object.keys(listing).filter((t) => t === DISCOVERY || TOKEN_TOPIC.test(t));
 }
 
-export type Answer = { ok: true; topic: string; active: boolean; seeding?: Seeding } | { ok: false; message: string };
+/** The registered lookup services color-lookup answers, from `listLookupServiceProviders`: `ls_color` and every `ls_color_<assetId>`. */
+export function lookupsOfListing(listing: unknown): string[] {
+  if (!listing || typeof listing !== "object" || Array.isArray(listing)) throw new Error("the lookup listing is not an object of lookup services");
+  return Object.keys(listing).filter((s) => s === "ls_color" || /^ls_color_[0-9a-f]{64}_(0|[1-9]\d*)$/.test(s));
+}
+
+export type Answer = { ok: true; topic: string; active: boolean } | { ok: false; message: string };
 export type LookupAnswer = { ok: true; service: string; active: boolean } | { ok: false; message: string };
 
-const txids = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-
-/** The step's result record read as the outcome of the call. */
+/** A register / deregister answer's `result` (`{topic, active}`) as the outcome of the call. */
 export function answerOf(v: unknown): Answer {
-  const r = (v ?? {}) as { kind?: unknown; topic?: unknown; active?: unknown; error?: unknown; seeded?: unknown; missing?: unknown; untaken?: unknown };
-  if (r.kind === "overlay-result" && r.error !== undefined) return { ok: false, message: String(r.error) };
-  if (r.kind === "overlay-result" && typeof r.topic === "string" && typeof r.active === "boolean") {
-    const a: Answer = { ok: true, topic: r.topic, active: r.active };
-    if (r.seeded !== undefined || r.missing !== undefined) a.seeding = { seeded: txids(r.seeded), missing: txids(r.missing), untaken: txids(r.untaken) };
-    return a;
-  }
-  return { ok: false, message: `an answer not in the overlay-result shape: ${JSON.stringify(v)}` };
+  const r = (v ?? {}) as { topic?: unknown; active?: unknown };
+  if (typeof r.topic === "string" && typeof r.active === "boolean") return { ok: true, topic: r.topic, active: r.active };
+  return { ok: false, message: `an answer not in the register shape ({topic, active}): ${JSON.stringify(v)}` };
 }
 
-/** A registerLookup / deregisterLookup step's result record (skein-overlay 0.11.0): `{service, active}`, or the refusal. */
+/** A registerLookup / deregisterLookup answer's `result` (`{service, active}`). */
 export function lookupAnswerOf(v: unknown): LookupAnswer {
-  const r = (v ?? {}) as { kind?: unknown; service?: unknown; active?: unknown; error?: unknown };
-  if (r.kind === "overlay-result" && r.error !== undefined) return { ok: false, message: String(r.error) };
-  if (r.kind === "overlay-result" && typeof r.service === "string" && typeof r.active === "boolean") return { ok: true, service: r.service, active: r.active };
-  return { ok: false, message: `an answer not in the overlay-result shape: ${JSON.stringify(v)}` };
+  const r = (v ?? {}) as { service?: unknown; active?: unknown };
+  if (typeof r.service === "string" && typeof r.active === "boolean") return { ok: true, service: r.service, active: r.active };
+  return { ok: false, message: `an answer not in the registerLookup shape ({service, active}): ${JSON.stringify(v)}` };
 }
-
